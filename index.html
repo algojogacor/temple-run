@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>TEMPLE DASH — Bot WA Game</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0a;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    min-height: 100vh;
+    font-family: 'Arial', sans-serif;
+    overflow: hidden;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    border: 2px solid #ff6600;
+    box-shadow: 0 0 30px #ff660066;
+    border-radius: 8px;
+    max-width: 100vw;
+    max-height: 90vh;
+  }
+  #ui {
+    position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+    pointer-events: none;
+  }
+  #toast {
+    position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+    background: #00ff88cc; color: #000; padding: 10px 24px;
+    border-radius: 20px; font-weight: bold; font-size: 16px;
+    opacity: 0; transition: opacity 0.3s;
+    pointer-events: none; z-index: 999;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<div id="toast">✅ Kode tersalin!</div>
+
+<script>
+// ═══════════════════════════════════════════════
+// 🔑 SECRET KEY — HARUS SAMA DENGAN DI BOT WA
+// ═══════════════════════════════════════════════
+const SECRET_KEY = "TEMPLE_DASH_KEY_2026";
+
+// ═══════════════════════════════════════════════
+// CANVAS SETUP
+// ═══════════════════════════════════════════════
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const W = 480, H = 640;
+canvas.width = W; canvas.height = H;
+
+// Scale canvas to fit screen
+function resizeCanvas() {
+  const scale = Math.min(window.innerWidth / W, window.innerHeight / H, 1);
+  canvas.style.width  = (W * scale) + 'px';
+  canvas.style.height = (H * scale) + 'px';
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// ═══════════════════════════════════════════════
+// CRYPTO — Generate reward code
+// ═══════════════════════════════════════════════
+async function generateRewardCode(score) {
+  const timestamp = Date.now();
+  const raw = `${timestamp}-${score}-${SECRET_KEY}`;
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+  const sig = hex.substring(0, 10).toUpperCase();
+  return `TMPL-${timestamp}-${score}-${sig}`;
+}
+
+// ═══════════════════════════════════════════════
+// GAME STATE
+// ═══════════════════════════════════════════════
+const STATE = { MENU: 0, PLAYING: 1, GAMEOVER: 2 };
+let state = STATE.MENU;
+
+let player, obstacles, coins, particles, bg;
+let score, distance, speed, frameCount;
+let rewardCode = '';
+let highScore = parseInt(localStorage.getItem('tmplHighScore') || '0');
+
+// Colors
+const COLORS = {
+  sky:      ['#1a0533','#2d0845','#3d0f5c'],
+  ground:   '#8B4513',
+  path:     '#D2691E',
+  pathDark: '#A0522D',
+  stone:    '#696969',
+  stoneDk:  '#4a4a4a',
+  coin:     '#FFD700',
+  player:   '#FF6B35',
+  playerDk: '#CC4400',
+  fire:     ['#FF4500','#FF6B00','#FFD700'],
+  tree:     '#228B22',
+  treeDk:   '#145214',
+};
+
+// ═══════════════════════════════════════════════
+// PLAYER
+// ═══════════════════════════════════════════════
+function createPlayer() {
+  return {
+    x: 90, y: 440,
+    w: 36, h: 52,
+    vy: 0,
+    jumping: false,
+    doubleJumped: false,
+    sliding: false,
+    slideTimer: 0,
+    groundY: 440,
+    dead: false,
+    frame: 0,
+    frameTimer: 0,
+    trail: [],
+  };
+}
+
+// ═══════════════════════════════════════════════
+// BACKGROUND LAYERS
+// ═══════════════════════════════════════════════
+function createBG() {
+  return {
+    mountains: Array.from({length: 5}, (_, i) => ({
+      x: i * 120, y: 220 + Math.random() * 60,
+      w: 100 + Math.random() * 80, h: 120 + Math.random() * 80,
+    })),
+    trees: Array.from({length: 8}, (_, i) => ({
+      x: i * 70 + Math.random() * 30, y: 370 + Math.random() * 20,
+      h: 60 + Math.random() * 40,
+    })),
+  };  // ← tutup return object dengan ; 
+}   
+
+// ═══════════════════════════════════════════════
+// INIT GAME
+// ═══════════════════════════════════════════════
+function initGame() {
+  player    = createPlayer();
+  obstacles = [];
+  coins     = [];
+  particles = [];
+  bg        = createBG();
+  score     = 0;
+  distance  = 0;
+  speed     = 3;
+  frameCount = 0;
+  rewardCode = '';
+  state = STATE.PLAYING;
+}
+
+// ═══════════════════════════════════════════════
+// INPUT
+// ═══════════════════════════════════════════════
+let touchStartY = 0, touchStartX = 0;
+let lastTap = 0;
+
+document.addEventListener('keydown', e => {
+  if (state === STATE.MENU && (e.code === 'Space' || e.code === 'Enter')) initGame();
+  else if (state === STATE.PLAYING) {
+    if (e.code === 'Space' || e.code === 'ArrowUp') doJump();
+    if (e.code === 'ArrowDown' || e.code === 'KeyS')   doSlide();
+  }
+  else if (state === STATE.GAMEOVER) {
+    if (e.code === 'Space' || e.code === 'Enter') initGame();
+  }
+});
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  touchStartY = e.touches[0].clientY;
+  touchStartX = e.touches[0].clientX;
+  const now = Date.now();
+  if (state === STATE.MENU) initGame();
+  else if (state === STATE.PLAYING) {
+    if (now - lastTap < 300) doJump(); // double tap = jump
+    lastTap = now;
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchend', e => {
+  e.preventDefault();
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  if (state === STATE.PLAYING) {
+    if (dy < -40) doJump();
+    if (dy > 40)  doSlide();
+  }
+}, { passive: false });
+
+canvas.addEventListener('click', e => {
+  if (state === STATE.MENU) initGame();
+  else if (state === STATE.GAMEOVER) {
+    const rect = canvas.getBoundingClientRect();
+    const scale = W / rect.width;
+    const mx = (e.clientX - rect.left) * scale;
+    const my = (e.clientY - rect.top)  * scale;
+
+    // Tombol SALIN KODE: x=(W/2-100 ~ W/2+100), y=(380~420)
+    if (rewardCode && mx > W/2-100 && mx < W/2+100 && my > 380 && my < 420) {
+      copyCode();
+    }
+    // Tombol MAIN LAGI: x=(W/2-90 ~ W/2+90), y=(490~530)
+    else if (mx > W/2-90 && mx < W/2+90 && my > 490 && my < 530) {
+      initGame();
+    }
+    // Klik di luar kedua tombol = tidak ada aksi
+  }
+});
+
+function doJump() {
+  if (!player.dead) {
+    if (!player.jumping) {
+      player.vy = -16;
+      player.jumping = true;
+      player.doubleJumped = false;
+      spawnParticles(player.x + player.w/2, player.y + player.h, '#FF6B35', 6);
+    } else if (!player.doubleJumped) {
+      player.vy = -13;
+      player.doubleJumped = true;
+      spawnParticles(player.x + player.w/2, player.y + player.h, '#FFD700', 8);
+    }
+  }
+}
+
+function doSlide() {
+  if (!player.dead && !player.jumping) {
+    player.sliding = true;
+    player.slideTimer = 40;
+  }
+}
+
+// ═══════════════════════════════════════════════
+// PARTICLES
+// ═══════════════════════════════════════════════
+function spawnParticles(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 1) * 5,
+      life: 30, maxLife: 30,
+      color, r: 3 + Math.random() * 3,
+    });
+  }
+}
+
+// ═══════════════════════════════════════════════
+// UPDATE
+// ═══════════════════════════════════════════════
+function update() {
+  if (state !== STATE.PLAYING) return;
+
+  frameCount++;
+  distance++;
+  score = Math.floor(distance / 5);
+
+  // Speed up over time
+  speed = 4 + Math.floor(distance / 400) * 0.5;
+  if (speed > 14) speed = 14;
+
+  // ── Player ──────────────────────────────
+  player.frameTimer++;
+  if (player.frameTimer > 8) { player.frame = (player.frame + 1) % 4; player.frameTimer = 0; }
+
+  // Trail
+  player.trail.unshift({ x: player.x + player.w/2, y: player.y + player.h/2 });
+  if (player.trail.length > 8) player.trail.pop();
+
+  // Jump physics
+  if (player.jumping) {
+    player.vy += 0.8;
+    player.y += player.vy;
+    if (player.y >= player.groundY) {
+      player.y = player.groundY;
+      player.vy = 0;
+      player.jumping = false;
+      player.doubleJumped = false;
+    }
+  }
+
+  // Slide
+  if (player.sliding) {
+    player.slideTimer--;
+    if (player.slideTimer <= 0) player.sliding = false;
+  }
+
+  // ── Background scroll ──────────────────
+  bg.trees.forEach(t => { t.x -= speed * 0.4; if (t.x < -60) t.x = W + 60; });
+  bg.mountains.forEach(m => { m.x -= speed * 0.1; if (m.x < -m.w) m.x = W + m.w; });
+
+  // ── Spawn obstacles ────────────────────
+  const minGap = Math.max(60, 120 - Math.floor(distance / 300) * 5);
+  if (frameCount % (minGap) === 0) {
+    const type = Math.random();
+    if (type < 0.45) {
+      // Ground obstacle (rock / idol)
+      obstacles.push({ x: W + 20, y: 440, w: 36, h: 52, type: 'rock' });
+    } else if (type < 0.75) {
+      // Low wall — must jump
+      obstacles.push({ x: W + 20, y: 418, w: 28, h: 74, type: 'wall' });
+    } else {
+      // Floating beam — must slide or jump under
+      obstacles.push({ x: W + 20, y: 380, w: 80, h: 22, type: 'beam' });
+    }
+  }
+
+  // ── Spawn coins ───────────────────────
+  if (frameCount % 55 === 0) {
+    const coinY = Math.random() < 0.4 ? 380 : 420;
+    for (let i = 0; i < 4; i++)
+      coins.push({ x: W + i * 36, y: coinY, r: 12, collected: false, spin: 0 });
+  }
+
+  // ── Move obstacles ────────────────────
+  obstacles.forEach(o => { o.x -= speed; });
+  obstacles = obstacles.filter(o => o.x > -100);
+
+  // ── Move coins ────────────────────────
+  coins.forEach(c => { c.x -= speed; c.spin += 0.15; });
+  coins = coins.filter(c => c.x > -30);
+
+  // ── Particles ─────────────────────────
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy; p.vy += 0.3; p.life--;
+  });
+  particles = particles.filter(p => p.life > 0);
+
+  // ── Collision ─────────────────────────
+  const ph = player.sliding ? player.h / 2 : player.h;
+  const py = player.sliding ? player.y + player.h / 2 : player.y;
+  const px = player.x + 6, pw = player.w - 12;
+
+  for (const o of obstacles) {
+    if (px < o.x + o.w && px + pw > o.x && py < o.y + o.h && py + ph > o.y) {
+      if (o.type === 'beam' && player.sliding) continue; // sliding under beam is ok
+      if (o.type === 'beam' && player.y + 10 < o.y) continue; // jumped over
+      gameOver();
+      return;
+    }
+  }
+
+  // Collect coins
+  coins.forEach(c => {
+    if (c.collected) return;
+    const dx = (player.x + player.w/2) - c.x;
+    const dy = (player.y + player.h/2) - c.y;
+    if (Math.sqrt(dx*dx + dy*dy) < c.r + 18) {
+      c.collected = true;
+      score += 5;
+      spawnParticles(c.x, c.y, '#FFD700', 5);
+    }
+  });
+  coins = coins.filter(c => !c.collected);
+}
+
+// ═══════════════════════════════════════════════
+// DRAW
+// ═══════════════════════════════════════════════
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  if (state === STATE.MENU)     drawMenu();
+  else if (state === STATE.PLAYING)  drawGame();
+  else if (state === STATE.GAMEOVER) drawGameOver();
+}
+
+// ── Draw background ──────────────────────────
+function drawBackground() {
+  // Sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, H * 0.65);
+  skyGrad.addColorStop(0, '#0d0021');
+  skyGrad.addColorStop(0.5, '#1a0533');
+  skyGrad.addColorStop(1, '#3d0f5c');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, W, H * 0.65);
+
+  // Stars
+  ctx.fillStyle = '#ffffff88';
+  for (let i = 0; i < 60; i++) {
+    const sx = (i * 137 + frameCount * 0.02) % W;
+    const sy = (i * 53) % (H * 0.5);
+    const ss = 1 + (i % 3) * 0.5;
+    ctx.beginPath();
+    ctx.arc(sx, sy, ss, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  // Moon
+  ctx.fillStyle = '#fff8dc';
+  ctx.beginPath(); ctx.arc(W - 60, 60, 28, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#1a0533';
+  ctx.beginPath(); ctx.arc(W - 50, 55, 24, 0, Math.PI*2); ctx.fill();
+
+  // Mountains (far)
+  bg.mountains.forEach(m => {
+    ctx.fillStyle = '#1f0840';
+    ctx.beginPath();
+    ctx.moveTo(m.x, m.y + m.h);
+    ctx.lineTo(m.x + m.w/2, m.y);
+    ctx.lineTo(m.x + m.w, m.y + m.h);
+    ctx.closePath(); ctx.fill();
+  });
+
+  // Trees
+  bg.trees.forEach(t => {
+    // trunk
+    ctx.fillStyle = '#5C3317';
+    ctx.fillRect(t.x - 5, t.y + t.h * 0.5, 10, t.h * 0.5);
+    // foliage
+    ctx.fillStyle = COLORS.treeDk;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y + t.h * 0.3, t.h * 0.4, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = COLORS.tree;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y + t.h * 0.2, t.h * 0.3, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // Ground base
+  const gGrad = ctx.createLinearGradient(0, 480, 0, H);
+  gGrad.addColorStop(0, '#5c3010');
+  gGrad.addColorStop(1, '#3a1e08');
+  ctx.fillStyle = gGrad;
+  ctx.fillRect(0, 480, W, H - 480);
+
+  // Running path
+  ctx.fillStyle = COLORS.path;
+  ctx.fillRect(0, 484, W, 56);
+
+  // Path tiles
+  const tileW = 64;
+  const offset = (frameCount * speed * 0.5) % tileW;
+  for (let i = -1; i < W/tileW + 2; i++) {
+    const tx = i * tileW - offset;
+    ctx.fillStyle = i % 2 === 0 ? COLORS.path : COLORS.pathDark;
+    ctx.fillRect(tx, 484, tileW, 56);
+    // Tile border
+    ctx.strokeStyle = '#8B6040';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(tx, 484, tileW, 56);
+  }
+
+  // Ground edge
+  ctx.fillStyle = '#7a4020';
+  ctx.fillRect(0, 484, W, 6);
+}
+
+// ── Draw player ──────────────────────────────
+function drawPlayer() {
+  // Trail
+  player.trail.forEach((t, i) => {
+    const alpha = (1 - i / player.trail.length) * 0.3;
+    ctx.fillStyle = `rgba(255, 107, 53, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, 8 - i, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  const pw = player.w;
+  const ph = player.sliding ? player.h * 0.55 : player.h;
+  const px = player.x;
+  const py = player.sliding ? player.y + player.h - ph : player.y;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(px + pw/2, player.groundY + ph - 2, pw * 0.6, 6, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // Body
+  const bodyGrad = ctx.createLinearGradient(px, py, px + pw, py);
+  bodyGrad.addColorStop(0, COLORS.playerDk);
+  bodyGrad.addColorStop(1, COLORS.player);
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.roundRect(px, py + ph * 0.35, pw, ph * 0.65, [4]);
+  ctx.fill();
+
+  // Head
+  ctx.fillStyle = '#FFCCAA';
+  ctx.beginPath();
+  ctx.arc(px + pw/2, py + ph * 0.2, pw * 0.38, 0, Math.PI*2);
+  ctx.fill();
+
+  // Helmet
+  ctx.fillStyle = '#8B4513';
+  ctx.beginPath();
+  ctx.arc(px + pw/2, py + ph * 0.12, pw * 0.38, Math.PI, 0);
+  ctx.closePath(); ctx.fill();
+
+  // Eyes
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(px + pw * 0.35, py + ph * 0.18, 3, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(px + pw * 0.65, py + ph * 0.18, 3, 0, Math.PI*2); ctx.fill();
+
+  // Legs animation (running)
+  if (!player.jumping && !player.sliding) {
+    const legAnim = Math.sin(frameCount * 0.3) * 12;
+    ctx.strokeStyle = COLORS.playerDk;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(px + pw * 0.35, py + ph * 0.85);
+    ctx.lineTo(px + pw * 0.35, py + ph + legAnim);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(px + pw * 0.65, py + ph * 0.85);
+    ctx.lineTo(px + pw * 0.65, py + ph - legAnim);
+    ctx.stroke();
+  }
+}
+
+// ── Draw obstacle ─────────────────────────────
+function drawObstacle(o) {
+  if (o.type === 'rock') {
+    // Stone idol / boulder
+    const g = ctx.createRadialGradient(o.x + o.w/2, o.y + o.h/2, 4, o.x + o.w/2, o.y + o.h/2, o.w);
+    g.addColorStop(0, '#888');
+    g.addColorStop(1, '#333');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.roundRect(o.x, o.y, o.w, o.h, [6, 6, 2, 2]);
+    ctx.fill();
+    // Rune markings
+    ctx.strokeStyle = '#ff9900';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(o.x + 8, o.y + o.h/2);
+    ctx.lineTo(o.x + o.w - 8, o.y + o.h/2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(o.x + o.w/2, o.y + 8);
+    ctx.lineTo(o.x + o.w/2, o.y + o.h - 8);
+    ctx.stroke();
+    // Glow
+    ctx.shadowColor = '#ff6600';
+    ctx.shadowBlur = 8;
+    ctx.strokeStyle = '#ff6600';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(o.x, o.y, o.w, o.h);
+    ctx.shadowBlur = 0;
+
+  } else if (o.type === 'wall') {
+    // Stone wall
+    for (let ry = 0; ry < Math.ceil(o.h/22); ry++) {
+      for (let rx = 0; rx < 2; rx++) {
+        const bx = o.x + rx * (o.w/2);
+        const by = o.y + ry * 22;
+        const bw = o.w / 2 - 2;
+        const bh = 20;
+        ctx.fillStyle = ry % 2 === 0 ? '#5a5a5a' : '#484848';
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, bw, bh);
+      }
+    }
+  } else if (o.type === 'beam') {
+    // Floating trap beam with fire
+    ctx.fillStyle = '#5C2800';
+    ctx.fillRect(o.x, o.y, o.w, o.h);
+    ctx.strokeStyle = '#ff4400';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(o.x, o.y, o.w, o.h);
+    // Spikes
+    for (let s = 0; s < 5; s++) {
+      const sx = o.x + 8 + s * 16;
+      ctx.fillStyle = '#FF4500';
+      ctx.beginPath();
+      ctx.moveTo(sx, o.y + o.h);
+      ctx.lineTo(sx + 6, o.y + o.h + 12);
+      ctx.lineTo(sx + 12, o.y + o.h);
+      ctx.closePath(); ctx.fill();
+    }
+    // Glow
+    ctx.shadowColor = '#ff4400';
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = '#ff4400';
+    ctx.strokeRect(o.x, o.y, o.w, o.h);
+    ctx.shadowBlur = 0;
+  }
+}
+
+// ── Draw coins ────────────────────────────────
+function drawCoin(c) {
+  const scaleX = Math.abs(Math.cos(c.spin));
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.scale(scaleX, 1);
+  const cGrad = ctx.createRadialGradient(0, -2, 2, 0, 0, c.r);
+  cGrad.addColorStop(0, '#FFF176');
+  cGrad.addColorStop(0.5, '#FFD700');
+  cGrad.addColorStop(1, '#FF8C00');
+  ctx.fillStyle = cGrad;
+  ctx.beginPath(); ctx.arc(0, 0, c.r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#FF8C00';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#FFF59D';
+  ctx.font = 'bold 10px Arial';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('$', 0, 0);
+  ctx.restore();
+  // Glow
+  ctx.shadowColor = '#FFD700';
+  ctx.shadowBlur = 8;
+  ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI*2); ctx.stroke();
+  ctx.shadowBlur = 0;
+}
+
+// ── Draw particles ────────────────────────────
+function drawParticles() {
+  particles.forEach(p => {
+    const a = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = a;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * a, 0, Math.PI*2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ── Draw HUD ──────────────────────────────────
+function drawHUD() {
+  // Score panel
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.roundRect(10, 10, 150, 70, 10);
+  ctx.fill();
+  ctx.strokeStyle = '#ff6600';
+  ctx.lineWidth = 1.5;
+  ctx.roundRect(10, 10, 150, 70, 10);
+  ctx.stroke();
+
+  ctx.fillStyle = '#ff9900';
+  ctx.font = 'bold 13px Arial';
+  ctx.textAlign = 'left';
+  ctx.fillText('🏃 SCORE', 22, 32);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 24px Arial';
+  ctx.fillText(score.toLocaleString('id-ID'), 22, 58);
+
+  // Best
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath();
+  ctx.roundRect(W - 140, 10, 130, 44, 10);
+  ctx.fill();
+  ctx.fillStyle = '#aaa';
+  ctx.font = '12px Arial';
+  ctx.textAlign = 'right';
+  ctx.fillText(`BEST: ${highScore}`, W - 18, 28);
+
+  // Speed indicator
+  const speedPct = (speed - 4) / 10;
+  ctx.fillStyle = '#222';
+  ctx.fillRect(W-138, 36, 126, 10);
+  const barColor = speedPct < 0.5 ? '#00cc00' : speedPct < 0.8 ? '#ffaa00' : '#ff2200';
+  ctx.fillStyle = barColor;
+  ctx.fillRect(W-138, 36, 126 * speedPct, 10);
+  ctx.fillStyle = '#fff';
+  ctx.font = '9px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('SPEED', W - 75, 44);
+
+  // Controls hint (early game)
+  if (distance < 200) {
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = '13px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('↑ JUMP   ↓ SLIDE   DOUBLE TAP = 2x JUMP', W/2, H - 20);
+  }
+}
+
+// ── Draw game ─────────────────────────────────
+function drawGame() {
+  drawBackground();
+  coins.forEach(drawCoin);
+  obstacles.forEach(drawObstacle);
+  drawPlayer();
+  drawParticles();
+  drawHUD();
+}
+
+// ── Draw menu ─────────────────────────────────
+function drawMenu() {
+  // BG
+  const bgG = ctx.createLinearGradient(0, 0, 0, H);
+  bgG.addColorStop(0, '#050010');
+  bgG.addColorStop(1, '#1a0533');
+  ctx.fillStyle = bgG;
+  ctx.fillRect(0, 0, W, H);
+
+  // Stars
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < 80; i++) {
+    const a = Math.sin(Date.now() * 0.001 + i) * 0.5 + 0.5;
+    ctx.globalAlpha = a * 0.8;
+    ctx.beginPath();
+    ctx.arc((i * 137) % W, (i * 71) % (H*0.7), 1.5, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Title bg glow
+  ctx.shadowColor = '#ff6600';
+  ctx.shadowBlur = 40;
+  ctx.fillStyle = '#ff660022';
+  ctx.fillRect(W/2 - 200, 100, 400, 120);
+  ctx.shadowBlur = 0;
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FF6B00';
+  ctx.font = 'bold 56px Arial';
+  ctx.fillText('TEMPLE', W/2, 165);
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 48px Arial';
+  ctx.fillText('DASH', W/2, 215);
+
+  // Subtitle
+  ctx.fillStyle = '#ddd';
+  ctx.font = '16px Arial';
+  ctx.fillText('Endless Runner — Reward Bot WA', W/2, 248);
+
+  // Character preview
+  drawStaticPlayer(W/2 - 18, 290);
+
+  // Best score
+  if (highScore > 0) {
+    ctx.fillStyle = 'rgba(255,215,0,0.15)';
+    ctx.roundRect(W/2 - 100, 360, 200, 44, 10);
+    ctx.fill();
+    ctx.fillStyle = '#FFD700';
+    ctx.font = 'bold 15px Arial';
+    ctx.fillText(`🏆 BEST: ${highScore.toLocaleString('id-ID')}`, W/2, 378);
+    ctx.fillStyle = '#aaa';
+    ctx.font = '12px Arial';
+    const reward = highScore * 1000;
+    ctx.fillText(`≈ Rp ${reward.toLocaleString('id-ID')}`, W/2, 396);
+  }
+
+  // Start button
+  const pulse = Math.sin(Date.now() * 0.005) * 0.15 + 0.85;
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#FF6600';
+  ctx.shadowColor = '#FF6600';
+  ctx.shadowBlur = 20;
+  ctx.roundRect(W/2 - 120, 420, 240, 52, 26);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px Arial';
+  ctx.fillText('▶  MULAI LARI!', W/2, 453);
+
+  // Controls
+  ctx.fillStyle = '#888';
+  ctx.font = '13px Arial';
+  ctx.fillText('SPACE / SWIPE ↑ = Lompat    ↓ = Slide', W/2, 510);
+  ctx.fillText('Koin = +5 Score', W/2, 530);
+
+  // Reward info
+  ctx.fillStyle = '#00ff88';
+  ctx.font = 'bold 13px Arial';
+  ctx.fillText('Game over → salin kode → kirim ke bot WA!', W/2, 570);
+}
+
+function drawStaticPlayer(x, y) {
+  ctx.fillStyle = '#FFCCAA';
+  ctx.beginPath(); ctx.arc(x + 18, y + 10, 14, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#8B4513';
+  ctx.beginPath(); ctx.arc(x + 18, y + 5, 14, Math.PI, 0); ctx.closePath(); ctx.fill();
+  const bodyG = ctx.createLinearGradient(x, y, x+36, y);
+  bodyG.addColorStop(0, '#CC4400');
+  bodyG.addColorStop(1, '#FF6B35');
+  ctx.fillStyle = bodyG;
+  ctx.roundRect(x, y + 22, 36, 34, 4);
+  ctx.fill();
+}
+
+// ── Game Over screen ──────────────────────────
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Panel
+  ctx.beginPath(); // ← WAJIB sebelum roundRect
+  ctx.roundRect(30, 60, W - 60, H - 120, 16);
+  ctx.fillStyle = '#111'; ctx.fill();
+  ctx.strokeStyle = '#FF6600'; ctx.lineWidth = 2; ctx.stroke();
+
+  // Title
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FF0033';
+  ctx.font = 'bold 48px Arial';
+  ctx.shadowColor = '#FF0033'; ctx.shadowBlur = 15;
+  ctx.fillText('GAME OVER', W/2, 130);
+  ctx.shadowBlur = 0;
+
+  // Score & best
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 28px Arial';
+  ctx.fillText(`SCORE: ${score.toLocaleString('id-ID')}`, W/2, 185);
+  ctx.fillStyle = '#00ffff';
+  ctx.font = '18px Arial';
+  ctx.fillText(`BEST: ${highScore.toLocaleString('id-ID')}`, W/2, 215);
+
+  // Reward estimate
+  ctx.beginPath(); // ← WAJIB
+  ctx.roundRect(60, 230, W - 120, 54, 10);
+  ctx.fillStyle = 'rgba(0, 200, 100, 0.15)'; ctx.fill();
+  ctx.fillStyle = '#00ff88';
+  ctx.font = 'bold 14px Arial';
+  ctx.fillText('💰 ESTIMASI REWARD', W/2, 252);
+  ctx.font = 'bold 26px Arial';
+  const reward = score * 1000;
+  ctx.fillText(`Rp ${reward.toLocaleString('id-ID')}`, W/2, 278);
+
+  // Kode reward
+  ctx.fillStyle = '#555';
+  ctx.font = '13px Arial';
+  ctx.fillText('KODE REWARD:', W/2, 320);
+
+  ctx.beginPath(); // ← WAJIB
+  ctx.roundRect(50, 328, W - 100, 36, 8);
+  ctx.fillStyle = '#1a1a1a'; ctx.fill();
+  ctx.strokeStyle = '#FFD700'; ctx.lineWidth = 1; ctx.stroke();
+
+  ctx.fillStyle = '#FFD700';
+  ctx.font = rewardCode ? '13px monospace' : '13px Arial';
+  ctx.fillText(rewardCode || '⏳ Generating...', W/2, 352);
+
+  // Copy button
+  if (rewardCode) {
+    ctx.beginPath(); // ← WAJIB
+    ctx.roundRect(W/2 - 100, 380, 200, 40, 20);
+    ctx.fillStyle = '#0055aa';
+    ctx.shadowColor = '#0088ff'; ctx.shadowBlur = 10;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px Arial';
+    ctx.fillText('📋 SALIN KODE', W/2, 405);
+  }
+
+  // Instruksi
+  ctx.fillStyle = '#aaa';
+  ctx.font = '13px Arial';
+  ctx.fillText('Kirim ke bot WA:', W/2, 448);
+  ctx.fillStyle = '#ff9900';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText('!claimtemple <kode>', W/2, 470);
+
+  // Restart button
+  const pulse = Math.sin(Date.now() * 0.005) * 0.2 + 0.8;
+  ctx.globalAlpha = pulse;
+  ctx.beginPath(); // ← WAJIB
+  ctx.roundRect(W/2 - 90, 490, 180, 40, 20);
+  ctx.fillStyle = '#006600'; ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#00ff00';
+  ctx.font = 'bold 18px Arial';
+  ctx.fillText('🔄 MAIN LAGI', W/2, 516);
+}
+
+// ═══════════════════════════════════════════════
+// GAME OVER
+// ═══════════════════════════════════════════════
+async function gameOver() {
+  if (player.dead) return;
+  player.dead = true;
+  spawnParticles(player.x + player.w/2, player.y, '#FF0033', 20);
+  spawnParticles(player.x + player.w/2, player.y, '#FF6600', 15);
+
+  if (score > highScore) {
+    highScore = score;
+    localStorage.setItem('tmplHighScore', highScore);
+  }
+
+  state = STATE.GAMEOVER;
+
+  // Generate code async
+  rewardCode = await generateRewardCode(score);
+}
+
+// ═══════════════════════════════════════════════
+// COPY CODE
+// ═══════════════════════════════════════════════
+function copyCode() {
+  if (!rewardCode) return;
+  navigator.clipboard.writeText(rewardCode).then(() => {
+    showToast('✅ Kode tersalin! Sekarang kirim ke bot WA');
+  }).catch(() => {
+    showToast('⚠️ Salin manual: ' + rewardCode);
+  });
+}
+
+function showToast(msg) {
+  const toast = document.getElementById('toast');
+  toast.textContent = msg;
+  toast.style.opacity = '1';
+  setTimeout(() => toast.style.opacity = '0', 3000);
+}
+
+// ═══════════════════════════════════════════════
+// GAME LOOP
+// ═══════════════════════════════════════════════
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
